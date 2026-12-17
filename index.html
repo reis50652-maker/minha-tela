@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Minha Tela</title>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,sans-serif;background:#111;color:#eee;min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:16px}
+  h1{font-size:1.4rem;margin:8px 0 16px}
+  .card{background:#1e1e1e;border-radius:14px;padding:18px;width:100%;max-width:560px;margin-bottom:14px}
+  button,select{font-size:1rem;padding:12px 16px;border-radius:10px;border:0;background:#2f6fed;color:#fff;cursor:pointer}
+  button.sec{background:#333}
+  select{background:#333}
+  input{width:100%;padding:12px;border-radius:10px;border:1px solid #444;background:#111;color:#eee;font-size:1rem;margin:8px 0}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  video{width:100%;max-width:1100px;background:#000;border-radius:10px}
+  .hide{display:none}
+  small{color:#999}
+</style>
+</head>
+<body>
+<h1>📺 Minha Tela</h1>
+
+<!-- TELA INICIAL -->
+<div id="home" class="card">
+  <p><b>Quer transmitir a tela deste aparelho?</b></p>
+  <button id="btnHost">Transmitir minha tela (PC)</button>
+  <p style="margin-top:22px"><b>Quer assistir uma transmissão?</b></p>
+  <input id="codigo" placeholder="Cole o link ou o código aqui">
+  <button id="btnView" class="sec">Assistir</button>
+  <p><small>Transmitir a tela funciona em PC (Chrome, Edge, Firefox). No celular você assiste.</small></p>
+</div>
+
+<!-- QUEM TRANSMITE -->
+<div id="host" class="card hide">
+  <p><b>Transmitindo!</b> Abra este link no outro aparelho:</p>
+  <input id="link" readonly>
+  <div class="row">
+    <button id="copiar" class="sec">Copiar link</button>
+    <label>Qualidade:
+      <select id="hq"></select>
+    </label>
+    <button id="parar" class="sec">Parar</button>
+  </div>
+  <p id="hstatus"><small>Aguardando alguém conectar…</small></p>
+</div>
+
+<!-- QUEM ASSISTE -->
+<div id="view" class="card hide" style="max-width:1100px">
+  <div class="row" style="margin-bottom:10px">
+    <label>Qualidade:
+      <select id="vq"></select>
+    </label>
+    <button id="som" class="sec">🔇 Ativar som</button>
+    <button id="tela" class="sec">⛶ Tela cheia</button>
+  </div>
+  <p id="vstatus"><small>Conectando…</small></p>
+  <video id="video" autoplay playsinline muted></video>
+</div>
+
+<script>
+const Q = {
+  "1080p60": {w:1920,h:1080,f:60,b:8e6,nome:"1080p 60fps (máxima)"},
+  "1080p30": {w:1920,h:1080,f:30,b:5e6,nome:"1080p 30fps"},
+  "720p60":  {w:1280,h:720, f:60,b:5e6,nome:"720p 60fps"},
+  "720p30":  {w:1280,h:720, f:30,b:3e6,nome:"720p 30fps"},
+  "480p30":  {w:854, h:480, f:30,b:1e6,nome:"480p 30fps (internet fraca)"}
+};
+const $ = id => document.getElementById(id);
+for (const sel of [$("hq"), $("vq")])
+  for (const k in Q) sel.add(new Option(Q[k].nome, k));
+
+let peer, stream, conn, calls = [], atual = "1080p60";
+const show = id => { for (const x of ["home","host","view"]) $(x).classList.toggle("hide", x !== id); };
+
+/* ---------- QUEM TRANSMITE ---------- */
+$("btnHost").onclick = async () => {
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video: {width:{ideal:1920}, height:{ideal:1080}, frameRate:{ideal:60}},
+      audio: true
+    });
+  } catch (e) { alert("Não foi possível compartilhar a tela neste aparelho/navegador."); return; }
+
+  const vt = stream.getVideoTracks()[0];
+  vt.contentHint = "motion";
+  vt.onended = parar;
+
+  const id = "t" + Array.from(crypto.getRandomValues(new Uint8Array(12)), b => (b % 36).toString(36)).join("");
+  peer = new Peer(id);
+  peer.on("open", () => {
+    $("link").value = location.origin + location.pathname + "#" + id;
+    $("hq").value = atual;
+    show("host");
+  });
+  peer.on("connection", c => {
+    c.on("open", () => {
+      const call = peer.call(c.peer, stream);
+      calls.push(call);
+      $("hstatus").innerHTML = "<small>✅ Alguém está assistindo</small>";
+      setTimeout(() => aplicarQualidade(atual), 1200);
+      call.on("close", () => { calls = calls.filter(x => x !== call); });
+    });
+    c.on("data", d => { if (d && d.tipo === "qualidade" && Q[d.valor]) aplicarQualidade(d.valor); });
+  });
+  peer.on("error", e => alert("Erro: " + e.type));
+};
+
+async function aplicarQualidade(k) {
+  atual = k; $("hq").value = k;
+  const q = Q[k], vt = stream.getVideoTracks()[0];
+  try { await vt.applyConstraints({width:{ideal:q.w}, height:{ideal:q.h}, frameRate:{ideal:q.f}}); } catch (e) {}
+  const altura = vt.getSettings().height || q.h;
+  for (const c of calls) {
+    (c.peerConnection?.getSenders() || []).forEach(async s => {
+      if (s.track && s.track.kind === "video") {
+        const p = s.getParameters();
+        if (!p.encodings || !p.encodings.length) p.encodings = [{}];
+        p.encodings[0].maxBitrate = q.b;
+        p.encodings[0].maxFramerate = q.f;
+        p.encodings[0].scaleResolutionDownBy = Math.max(1, altura / q.h);
+        try { await s.setParameters(p); } catch (e) {}
+      }
+    });
+  }
+}
+$("hq").onchange = e => aplicarQualidade(e.target.value);
+$("copiar").onclick = () => { navigator.clipboard.writeText($("link").value); $("copiar").textContent = "Copiado ✓"; };
+function parar() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  if (peer) peer.destroy();
+  location.hash = ""; location.reload();
+}
+$("parar").onclick = parar;
+
+/* ---------- QUEM ASSISTE ---------- */
+function assistir(id) {
+  show("view");
+  $("vq").value = atual;
+  peer = new Peer();
+  peer.on("open", () => {
+    conn = peer.connect(id, {reliable:true});
+    conn.on("open", () => $("vstatus").innerHTML = "<small>Conectado. Aguardando a imagem…</small>");
+  });
+  peer.on("call", call => {
+    call.answer();
+    call.on("stream", s => {
+      $("video").srcObject = s;
+      $("video").play().catch(() => {});
+      $("vstatus").innerHTML = "";
+    });
+    call.on("close", () => $("vstatus").innerHTML = "<small>Transmissão encerrada.</small>");
+  });
+  peer.on("error", e => $("vstatus").innerHTML = "<small>Não consegui conectar (" + e.type + "). Confira se o PC está transmitindo.</small>");
+}
+$("vq").onchange = e => { if (conn && conn.open) conn.send({tipo:"qualidade", valor:e.target.value}); };
+$("som").onclick = () => { const v = $("video"); v.muted = !v.muted; $("som").textContent = v.muted ? "🔇 Ativar som" : "🔊 Som ligado"; };
+$("tela").onclick = () => { const v = $("video"); (v.requestFullscreen || v.webkitEnterFullscreen).call(v); };
+
+$("btnView").onclick = () => {
+  let t = $("codigo").value.trim();
+  if (t.includes("#")) t = t.split("#")[1];
+  if (t) { location.hash = t; location.reload(); }
+};
+
+if (location.hash.length > 1) assistir(location.hash.slice(1));
+</script>
+</body>
+</html>
